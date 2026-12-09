@@ -1,0 +1,130 @@
+#!/bin/sh
+#
+# sbx — run the opencode sandbox container for the current folder.
+#
+#   sbx [name] [maps...]  # up (default); maps = <container>:<host> port
+#                          # mappings, any number. A bare number is shorthand
+#                          # for <4096>:<host>. name defaults to folder basename
+#   sbx down [name]        # stop + remove the container (volumes persist)
+#
+# The container is a persistent dev box: it just stays alive. Get a shell:
+#   docker exec -it <name> bash
+# The current folder is mounted at /workspace. To work on two trees at once,
+# cd into their parent and run sbx there — both show up under /workspace.
+#
+# Persistence: everything under /home/agent lives on the agent-home named
+# volume (caches, opencode, config, sessions, ~/persist) and survives this
+# script's container removal. See sandbox-setup.md for the full model.
+#
+# Expects the image to exist already:
+#   ./build.sh   (or: docker build -t opencodesbx:1.1 <this-folder>)
+#
+set -eu
+
+IMAGE="${SBX_IMAGE:-opencodesbx:1.1}"
+
+# --- parse args: [up|down] [name] [<container>:<host> ...] ---
+# Port mappings are <container>:<host>; a bare number is shorthand for
+# <4096>:<host>. First non-mapping arg is the name.
+ACTION="up"
+case "${1:-}" in
+up | down) ACTION="$1" && shift ;;
+esac
+
+is_port() {
+	case "$1" in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+NAME=""
+PORTS=""
+for arg in "$@"; do
+	case "$arg" in
+	*:* )
+		c=${arg%%:*}
+		h=${arg#*:}
+		case "$h" in *:*) h= ;; esac
+		if is_port "$c" && is_port "$h"; then
+			PORTS="$PORTS $c:$h"
+		else
+			echo "sbx: bad port mapping '$arg' — want <container>:<host>" >&2
+			exit 1
+		fi
+		;;
+	*[!0-9]* )
+		if [ -z "$NAME" ]; then
+			NAME="$arg"
+		else
+			echo "sbx: unexpected argument '$arg'" >&2
+			exit 1
+		fi
+		;;
+	* )
+		if is_port "$arg"; then
+			PORTS="$PORTS 4096:$arg"
+		else
+			echo "sbx: bad port '$arg' — want <container>:<host>" >&2
+			exit 1
+		fi
+		;;
+	esac
+done
+
+if [ -z "$NAME" ]; then
+	NAME="$(basename "$PWD")"
+fi
+# docker container names must match [a-zA-Z0-9][a-zA-Z0-9_.-]* — sanitize
+# invalid chars and strip any leading non-alphanumeric (docker rejects those).
+NAME="$(printf '%s' "$NAME" | sed 's/[^a-zA-Z0-9_.-]/-/g; s/^[^a-zA-Z0-9]*//')"
+[ -n "$NAME" ] || NAME=sbx
+PORTS="${PORTS# }"
+[ -n "$PORTS" ] || PORTS=4096:4096
+
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+	echo "sbx: image '$IMAGE' not found — build it first (./build.sh)." >&2
+	exit 1
+fi
+
+running="$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || true)"
+
+if [ "$ACTION" = down ]; then
+	if [ -n "$running" ]; then
+		docker rm -f "$NAME" >/dev/null
+		echo "sbx: removed '$NAME' (agent-home volume kept)"
+	else
+		echo "sbx: no container named '$NAME'"
+	fi
+	exit 0
+fi
+
+if [ "$running" = true ]; then
+	echo "sbx: '$NAME' already running — shell: docker exec -it '$NAME' bash"
+	exit 0
+fi
+
+# Exists but stopped: start fresh against the current folder + port mappings.
+[ -z "$running" ] || docker rm "$NAME" >/dev/null
+
+set --
+for m in $PORTS; do
+	# docker -p wants <host>:<container>; our mappings are <container>:<host>
+	set -- "$@" -p "${m#*:}:${m%%:*}"
+done
+
+docker run -d --name "$NAME" "$@" \
+	-v agent-home:/home/agent \
+	-v "$PWD:/workspace" \
+	"$IMAGE" >/dev/null
+
+# Sanity check: fail fast (with logs) if the container died on start.
+sleep 1
+if [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo gone)" != true ]; then
+	echo "sbx: '$NAME' exited during startup — last logs:" >&2
+	docker logs --tail 20 "$NAME" >&2 || true
+	exit 1
+fi
+
+echo "sbx: $NAME  src=$PWD  -> ports (container:host): $(printf '%s' "$PORTS" | sed 's/ /, /g')"
+echo "sbx: shell: docker exec -it '$NAME' bash   — inside, run 'sbx-install' once to get opencode"

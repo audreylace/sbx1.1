@@ -1,0 +1,3 @@
+# keep secrets and VCS data out of the build context
+.git
+opencode.key

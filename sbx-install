@@ -1,0 +1,28 @@
+#!/bin/sh
+#
+# sbx-install — install or update opencode inside the sandbox.
+#
+#   sbx-install             # install latest, or report if already present
+#   sbx-install --update    # force re-install (update to latest)
+#
+# The binary lands in ~/.opencode/bin — on the agent-home volume, so it
+# survives container removal and image rebuilds. Run once per volume;
+# re-run with --update any time you want the newest opencode.
+#
+set -eu
+
+if command -v opencode >/dev/null 2>&1 && [ "${1:-}" != "--update" ]; then
+	echo "sbx-install: opencode already installed: $(opencode --version 2>/dev/null || echo 'version unknown')"
+	echo "sbx-install: run 'sbx-install --update' to refresh."
+	exit 0
+fi
+
+curl -fsSL https://opencode.ai/v2/install | bash
+
+# The installer puts the binary in ~/.opencode/bin (already on PATH via the image).
+if command -v opencode >/dev/null 2>&1; then
+	echo "sbx-install: installed opencode $(opencode --version 2>/dev/null || echo '') -> $(command -v opencode)"
+else
+	echo "sbx-install: installer finished but 'opencode' is not on PATH — check ~/.opencode/bin" >&2
+	exit 1
+fi

@@ -1,0 +1,29 @@
+#!/bin/sh
+#
+# sbx-init — container CMD for the opencode sandbox.
+#
+# Keeps the dev box alive and seeds first-startup-only files from the image's
+# canonical copies (/etc/sbx/) into the home volume (~/.config/opencode/):
+#   SETUP.md     -> AGENTS.md      (agent instructions)
+#   opencode.json -> opencode.json (LLM provider config)
+# Seeding never overwrites: edits made inside the container persist across
+# restarts. To pick up image changes, delete the volume-side copy (or the
+# whole agent-home volume) and start a new container.
+#
+set -eu
+
+seed() {
+	src=$1
+	dst=$2
+	[ -f "$src" ] || return 0
+	if [ ! -f "$dst" ]; then
+		mkdir -p "$(dirname "$dst")"
+		cp "$src" "$dst"
+		echo "sbx-init: seeded $dst (first startup)" >&2
+	fi
+}
+
+seed "${SBX_SETUP:-/etc/sbx/SETUP.md}" "${HOME:-/home/agent}/.config/opencode/AGENTS.md"
+seed "${SBX_OPCONFIG:-/etc/sbx/opencode.json}" "${HOME:-/home/agent}/.config/opencode/opencode.json"
+
+exec sleep infinity
